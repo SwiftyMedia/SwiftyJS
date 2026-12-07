@@ -59,7 +59,7 @@ struct ResourceTests {
         let store = PlayerProgramStore(respondsToMemoryPressure: false)
         store.prewarm(hash: "fake0001") { FakePlayer.source() }
         var program: PlayerProgram?
-        for _ in 0..<200 where program == nil {
+        for _ in 0..<1000 where program == nil {
             program = await store.cachedProgram(hash: "fake0001")
             if program == nil { try await Task.sleep(nanoseconds: 5_000_000) }
         }
@@ -74,8 +74,13 @@ struct ResourceTests {
         _ = try await store.program(hash: "h2") { FakePlayer.source() }
         #expect(await store.cachedProgram(hash: "h1") != nil)
 
-        try await Task.sleep(nanoseconds: 400_000_000)
-        #expect(await store.cachedProgram(hash: "h1") == nil)
+        // Polled, since a busy machine can run the retire timer late
+        var retired = false
+        for _ in 0..<100 where !retired {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            retired = await store.cachedProgram(hash: "h1") == nil
+        }
+        #expect(retired)
         #expect(await store.cachedProgram(hash: "h2") != nil)
         // A caller still holding the retired program can finish with it
         #expect(try await old.transformN("abcdef") == FakePlayer.transformN("abcdef"))
@@ -86,12 +91,14 @@ struct ResourceTests {
         _ = try await store.program(hash: "h1") { FakePlayer.source() }
         _ = try await store.program(hash: "h2") { FakePlayer.source() }
         // h1 stays most recently used, so h2 retires instead
-        for _ in 0..<4 {
-            try await Task.sleep(nanoseconds: 100_000_000)
+        var retired = false
+        for _ in 0..<100 where !retired {
+            try await Task.sleep(nanoseconds: 50_000_000)
             _ = try await store.program(hash: "h1") { FakePlayer.source() }
+            retired = await store.cachedProgram(hash: "h2") == nil
         }
+        #expect(retired)
         #expect(await store.cachedProgram(hash: "h1") != nil)
-        #expect(await store.cachedProgram(hash: "h2") == nil)
     }
 
     @Test func memoryPressureDropsPlayers() async throws {
@@ -99,7 +106,7 @@ struct ResourceTests {
         _ = try await store.program(hash: "h1") { FakePlayer.source() }
         let current = try await store.program(hash: "h2") { FakePlayer.source() }
         store.prepareRuntime()
-        for _ in 0..<200 where await !store.hasPreparedRuntime {
+        for _ in 0..<1000 where await !store.hasPreparedRuntime {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
 
@@ -172,7 +179,7 @@ struct ResourceTests {
         var program: PlayerProgram? = try await PlayerProgram.compile(playerJs: FakePlayer.source())
         let runtime = program!.runtime
         program = nil
-        for _ in 0..<100 where !runtime.isClosed {
+        for _ in 0..<1000 where !runtime.isClosed {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         #expect(runtime.isClosed)

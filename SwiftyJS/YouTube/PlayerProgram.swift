@@ -574,7 +574,7 @@ final class LoadedPlayer: @unchecked Sendable {
     /// Frees a program's transforms; holding `self` keeps the runtime open until the call runs
     func release(_ slot: String) {
         guard !runtime.isClosed else { return }
-        Task(priority: .background) { [self] in
+        Task(priority: .utility) { [self] in
             _ = try? await runtime.call("__swiftyjs_yt.release", [.string(slot)])
         }
     }

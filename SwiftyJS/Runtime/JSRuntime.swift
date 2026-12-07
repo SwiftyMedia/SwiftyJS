@@ -43,6 +43,8 @@ public final class JSRuntime: @unchecked Sendable {
 
     private let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<UInt8>()
+    /// Timeouts get their own queue; global queues get no new thread while stuck scripts keep every core busy
+    private static let watchdog = DispatchQueue(label: "swiftyjs.watchdog", qos: .userInteractive)
     private let startUptime = DispatchTime.now().uptimeNanoseconds
 
     // Queue-confined state
@@ -111,7 +113,7 @@ public final class JSRuntime: @unchecked Sendable {
                 // Close first so the caller already sees `isClosed` when it gets `.timeout`
                 once.resume(.failure(JSRuntimeError.timeout(limit))) { self?.poison() }
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0, limit), execute: watchdog)
+            Self.watchdog.asyncAfter(deadline: .now() + max(0, limit), execute: watchdog)
             once.resume(Result {
                 let context = try liveContext()
                 let value = try callRaw(path, arguments.map { $0.makeValue(in: context) }, in: context)
@@ -394,7 +396,7 @@ public final class JSRuntime: @unchecked Sendable {
             ])
         }
         // Off the runtime queue so the timeout still fires if a timer callback gets stuck
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+        Self.watchdog.asyncAfter(deadline: .now() + timeout) {
             once.resume(.failure(JSRuntimeError.timeout(timeout)))
         }
     }

@@ -322,7 +322,7 @@ public actor PlayerProgramStore {
         guard let retireAfter, retirement == nil,
               let oldest = order.dropLast().compactMap({ lastUsed[$0] }).min() else { return }
         let wait = max(.zero, oldest + .seconds(retireAfter) - .now)
-        retirement = Task(priority: .background) { [weak self] in
+        retirement = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: wait) } catch { return }
             await self?.retireIdle()
         }

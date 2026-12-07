@@ -62,6 +62,21 @@ struct SafetyTests {
         await #expect(throws: JSRuntimeError.timeout(0.2)) { _ = try await stuck.value }
     }
 
+    @Test func timeoutsFireWhileEveryCoreIsBusy() async throws {
+        // A stuck script on every core used to hold the timeouts back until one of them finished
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let runtimes = try (0...cores).map { _ in try JSRuntime(options: .init(environment: .bare)) }
+        for runtime in runtimes { try await runtime.run(Self.busy) }
+        let start = Date()
+        let calls = runtimes.map { runtime in
+            Task { try await runtime.call("busy", [.number(1000)], limit: 0.1) }
+        }
+        for call in calls {
+            await #expect(throws: JSRuntimeError.timeout(0.1)) { _ = try await call.value }
+        }
+        #expect(Date().timeIntervalSince(start) < 0.7)
+    }
+
     @Test func closeEndsPendingAsyncCalls() async throws {
         let runtime = try JSRuntime(options: .init(environment: .bare))
         let start = Date()

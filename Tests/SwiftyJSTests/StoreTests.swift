@@ -56,7 +56,7 @@ struct StoreTests {
     @Test func usesThePreparedRuntime() async throws {
         let store = PlayerProgramStore()
         store.prepareRuntime()
-        for _ in 0..<200 where await !store.hasPreparedRuntime {
+        for _ in 0..<1000 where await !store.hasPreparedRuntime {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         #expect(await store.hasPreparedRuntime)
@@ -65,7 +65,7 @@ struct StoreTests {
         }
         #expect(program.canDecipherSignature)
         // A replacement gets prepared for the next compile
-        for _ in 0..<200 where await !store.hasPreparedRuntime {
+        for _ in 0..<1000 where await !store.hasPreparedRuntime {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         #expect(await store.hasPreparedRuntime)
