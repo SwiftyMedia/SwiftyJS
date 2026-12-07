@@ -1,0 +1,189 @@
+name: Release
+
+# Actions → Release → Run workflow, then enter a version like 0.0.2
+# Sets it in the code, README and test, runs the tests, commits, tags vX.Y.Z
+# and publishes a GitHub release listing the commits since the last tag
+# Entering the current version just tags it (that's how 0.0.1 goes out)
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, like 0.0.2 (no leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION_FILE: SwiftyJS/SwiftyJS.swift
+  VERSION_TEST: Tests/SwiftyJSTests/JSRuntimeTests.swift
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # All tags, for the version checks and the release notes
+          fetch-depth: 0
+
+      - name: Check the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -u
+          if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::Release from $DEFAULT_BRANCH, not $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+          version="${INPUT_VERSION//[[:space:]]/}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::\"$INPUT_VERSION\" isn't a version like 0.0.2."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already tagged."
+            exit 1
+          fi
+
+          current="$(sed -n 's/.*static let version = "\(.*\)".*/\1/p' "$VERSION_FILE")"
+          if [ -z "$current" ]; then
+            echo "::error::Couldn't read the version from $VERSION_FILE."
+            exit 1
+          fi
+          IFS=. read -r cur_major cur_minor cur_patch <<< "$current"
+          IFS=. read -r major minor patch <<< "$version"
+          if (( major < cur_major ||
+                (major == cur_major && (minor < cur_minor ||
+                (minor == cur_minor && patch < cur_patch))) )); then
+            echo "::error::$version is older than the current version, $current."
+            exit 1
+          fi
+          bump=true
+          if [ "$version" = "$current" ]; then bump=false; fi
+
+          previous="$(git describe --tags --abbrev=0 2> /dev/null || true)"
+          echo "Releasing $version (code says $current, last tag: ${previous:-none})"
+          {
+            echo "version=$version"
+            echo "current=$current"
+            echo "previous=$previous"
+            echo "bump=$bump"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set the version
+        if: steps.version.outputs.bump == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -u
+          perl -pi -e 's/(static let version = ")[^"]*"/${1}$ENV{VERSION}"/' "$VERSION_FILE"
+          perl -pi -e 's/(SwiftyJS\.git", from: ")[^"]*"/${1}$ENV{VERSION}"/' README.md
+          perl -pi -e 's/(SwiftyJS\.version == ")[^"]*"/${1}$ENV{VERSION}"/' "$VERSION_TEST"
+          for file in "$VERSION_FILE" README.md "$VERSION_TEST"; do
+            if git diff --quiet -- "$file"; then
+              echo "::error::Couldn't find the version to change in $file."
+              exit 1
+            fi
+          done
+          git diff
+
+      - name: Check every place says the new version
+        # Catches a missed spot, like a new doc that mentions the version, before anything is tagged
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CURRENT: ${{ steps.version.outputs.current }}
+        run: |
+          set -u
+          failed=0
+          expect() {
+            if ! grep -qF "$2" "$1"; then
+              echo "::error file=$1::Expected $2"
+              failed=1
+            fi
+          }
+          expect "$VERSION_FILE" "static let version = \"$VERSION\""
+          expect README.md "SwiftyJS.git\", from: \"$VERSION\""
+          expect "$VERSION_TEST" "SwiftyJS.version == \"$VERSION\""
+          if [ "$CURRENT" != "$VERSION" ]; then
+            leftovers="$(git grep -nwF "$CURRENT" -- . ':!LICENSE.txt' ':!.github' ':!CHANGELOG*' || true)"
+            if [ -n "$leftovers" ]; then
+              echo "::error::These still say $CURRENT; update them or teach the Set the version step about them:"
+              echo "$leftovers"
+              failed=1
+            fi
+          fi
+          exit "$failed"
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Build
+        run: swift build
+
+      - name: Test
+        # Offline only; the live tests need SWIFTYJS_LIVE=1
+        run: swift test
+
+      - name: Test the execution time limit build
+        # executionTimeLimit isn't in default builds, so check the flagged build still works
+        run: SWIFTYJS_EXECUTION_TIME_LIMIT=1 swift test --filter executionTimeLimit
+
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -u
+          {
+            echo "## Changes"
+            echo
+            if [ -n "$PREVIOUS" ]; then
+              git log --no-merges --pretty='- %s (%h)' "$PREVIOUS..HEAD"
+              echo
+              echo "**Full changelog**: $REPO_URL/compare/$PREVIOUS...v$VERSION"
+            else
+              git log --no-merges --pretty='- %s (%h)'
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUMP: ${{ steps.version.outputs.bump }}
+        run: |
+          set -u
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BUMP" = true ]; then
+            git commit -am "chore: release v$VERSION"
+          fi
+          git tag -a "v$VERSION" -m "v$VERSION"
+          # Atomic, so a rejected branch push doesn't leave a stray tag behind
+          git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/v$VERSION"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --verify-tag
