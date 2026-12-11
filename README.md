@@ -85,6 +85,18 @@ The gain is at start-up. Once warm, both decipher at the same speed.
 
 These numbers cover SwiftyTube's whole update, which also starts PoToken minting earlier. SwiftyJS's share wasn't measured on its own.
 
+**In Topi on an iPhone 17 simulator (median, VISIONOS):**
+
+| | WebView | SwiftyJS |
+|---|---|---|
+| First video: resolve | 406 ms | 381 ms |
+| First video: time to video | 996 ms | 716 ms (−28%) |
+| Later videos: resolve | 162 ms | 160 ms |
+
+The gain is in how soon the first video starts, and how evenly: first videos took 534–1565 ms with SwiftyJS, against 623–6489 ms with the WebView. Resolve times match, since Topi's clients return direct URLs.
+
+The two builds differ only in the cipher engine.
+
 ## Not covered
 
 BotGuard / PoToken: `GenerateIT` withholds the integrity token from a headless page, so SwiftyTube mints PoTokens in a WKWebView.
